@@ -41,17 +41,27 @@ describe("buildFraudRings", () => {
     expect(ringMembersByAccount.get("D")).toBe(rings[1]!.ring_id);
   });
 
-  it("builds a smurfing ring for a fan-in hub", () => {
-    const smurfGraph = graphOf(fanIn("HUB", 12));
-    const { rings } = buildFraudRings(
-      smurfGraph,
-      { smurfingInCounts: new Map([["HUB", 12]]), smurfingOutCounts: new Map() },
-      new Set(),
-      { preComputedCycleRings: [] },
-    );
+  const hubIn = { smurfingInCounts: new Map([["HUB", 12]]), smurfingOutCounts: new Map<string, number>() };
+  const fanInTotal = fanIn("HUB", 12).reduce((sum, t) => sum + t.amount, 0);
+
+  it("builds a smurfing ring for a fan-in hub that passes the money on", () => {
+    const smurfGraph = graphOf([...fanIn("HUB", 12), tx("HUB", "NEXT", fanInTotal * 0.9, 20)]);
+    const { rings } = buildFraudRings(smurfGraph, hubIn, new Set(), { preComputedCycleRings: [] });
     expect(rings).toEqual([
       { ring_id: "RING_001", member_accounts: ["HUB"], pattern_type: "smurfing", risk_score: 91 },
     ]);
+  });
+
+  it("lowers the risk of a smurfing ring whose hub never sends money on", () => {
+    const { rings } = buildFraudRings(graphOf(fanIn("HUB", 12)), hubIn, new Set(), { preComputedCycleRings: [] });
+    expect(rings[0]!.risk_score).toBe(91 - 40);
+  });
+
+  it("keeps the full risk when a one-way hub is also on a layering chain", () => {
+    const { rings } = buildFraudRings(graphOf(fanIn("HUB", 12)), hubIn, new Set(["HUB", "X"]), {
+      preComputedCycleRings: [],
+    });
+    expect(rings.find((r) => r.pattern_type === "smurfing")?.risk_score).toBe(91);
   });
 
   it("returns nothing when no patterns were found", () => {

@@ -89,6 +89,14 @@ describe("money_muling_10k_dataset.csv", () => {
     expect(scoreOf("ACC_HUB_")).toEqual([60]);
     expect(accounts[0]!.account_id).toMatch(/^ACC_HUB_/);
   });
+
+  it("ranks the decoy merchant and payroll rings last", () => {
+    const rings = run(file).analysis.fraud_rings;
+    const decoyRings = rings.filter((r) => /^ACC_(MERCHANT|PAYROLL)_/.test(r.member_accounts[0]!));
+    expect(decoyRings).toHaveLength(30);
+    expect(new Set(decoyRings.map((r) => r.risk_score))).toEqual(new Set([55]));
+    expect(rings.slice(-30)).toEqual(decoyRings);
+  });
 });
 
 describe("aml_test_dataset.csv", () => {
