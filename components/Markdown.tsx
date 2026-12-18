@@ -1,4 +1,5 @@
 import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 const components: Components = {
   h1: ({ children }) => <h1 className="mb-2 mt-5 text-lg font-bold text-zinc-900 first:mt-0">{children}</h1>,
@@ -19,9 +20,30 @@ const components: Components = {
     <blockquote className="my-3 border-l-4 border-violet-200 pl-3 italic text-zinc-500">{children}</blockquote>
   ),
   hr: () => <hr className="my-4 border-zinc-100" />,
+  // Tables need remark-gfm. Wide tables scroll sideways instead of squashing the page.
+  table: ({ children }) => (
+    <div className="mb-4 overflow-x-auto rounded-md border border-zinc-200">
+      <table className="w-full border-collapse text-left text-xs">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => <thead className="bg-zinc-50">{children}</thead>,
+  tr: ({ children }) => <tr className="border-b border-zinc-100 last:border-0">{children}</tr>,
+  th: ({ children }) => (
+    <th className="whitespace-nowrap px-3 py-2 font-semibold text-zinc-900">{children}</th>
+  ),
+  td: ({ children }) => <td className="px-3 py-2 align-top leading-relaxed text-zinc-700">{children}</td>,
+  a: ({ children, href }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="text-violet-700 underline">
+      {children}
+    </a>
+  ),
 };
 
 /** Renders LLM output (Markdown) with the app's typography. */
 export function Markdown({ children }: { children: string }) {
-  return <ReactMarkdown components={components}>{children}</ReactMarkdown>;
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      {children}
+    </ReactMarkdown>
+  );
 }
