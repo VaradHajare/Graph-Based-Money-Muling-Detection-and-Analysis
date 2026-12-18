@@ -386,7 +386,7 @@ npm run typecheck   # TypeScript
 npm run build       # production build
 ```
 
-GitHub Actions runs all four on every push to `master` and on pull requests (`.github/workflows/ci.yml`).
+GitHub Actions runs all four on every push to `main` and on pull requests (`.github/workflows/ci.yml`).
 
 ---
 
