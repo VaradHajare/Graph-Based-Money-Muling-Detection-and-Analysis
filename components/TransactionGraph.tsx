@@ -1,157 +1,108 @@
 "use client";
 
 import { useMemo } from "react";
-import { compute72hMovingAverageWithRecency } from "@/lib/transactionTimeSeries";
+import { rolling72hCounts } from "@/lib/transactionTimeSeries";
+import { SCORING_RULES } from "@/lib/scoring";
+import { formatUtc } from "@/lib/riskDisplay";
 
 const CHART_WIDTH = 640;
-const CHART_HEIGHT = 280;
-const PAD = { left: 48, right: 24, top: 24, bottom: 36 };
+const CHART_HEIGHT = 220;
+const PAD = { left: 40, right: 16, top: 16, bottom: 30 };
+const VELOCITY_THRESHOLD = SCORING_RULES.highVelocity.maxTxIn72h;
 
 type TransactionGraphProps = {
-  nodeId: string;
-  nodeLabel: string;
-  /** Sorted or unsorted transaction timestamps (ms) for this node only. */
+  /** Transaction timestamps (ms) for this account only, in any order. */
   timestampsMs: number[];
 };
 
-function formatTime(ms: number): string {
-  const d = new Date(ms);
-  return d.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+/** Rolling 72-hour transaction count for one account, with the high-velocity threshold marked. */
+export function TransactionGraph({ timestampsMs }: TransactionGraphProps) {
+  const chart = useMemo(() => {
+    const points = rolling72hCounts(timestampsMs);
+    if (points.length === 0) return null;
 
-export function TransactionGraph({
-  nodeId,
-  nodeLabel,
-  timestampsMs,
-}: TransactionGraphProps) {
-  const points = useMemo(
-    () => compute72hMovingAverageWithRecency(timestampsMs),
-    [timestampsMs],
-  );
-
-  const { pathD, xScale, yScale, xTicks, yTicks } = useMemo(() => {
-    if (points.length === 0) {
-      return {
-        pathD: "",
-        xScale: (t: number) => 0,
-        yScale: (v: number) => 0,
-        xTicks: [] as number[],
-        yTicks: [] as number[],
-      };
-    }
-    const xMin = Math.min(...points.map((p) => p.t));
-    const xMax = Math.max(...points.map((p) => p.t));
-    const yMax = Math.max(1, Math.max(...points.map((p) => p.value)));
+    const xMin = points[0]!.t;
+    const xMax = points[points.length - 1]!.t;
+    const peak = Math.max(...points.map((p) => p.count));
+    const yMax = Math.max(peak, VELOCITY_THRESHOLD + 2);
     const w = CHART_WIDTH - PAD.left - PAD.right;
     const h = CHART_HEIGHT - PAD.top - PAD.bottom;
-    const xScale = (t: number) =>
-      PAD.left + (w * (t - xMin)) / (xMax - xMin || 1);
-    const yScale = (v: number) =>
-      PAD.top + h - (h * v) / (yMax || 1);
-    const pathD = points
-      .map((p, i) => `${i === 0 ? "M" : "L"} ${xScale(p.t)} ${yScale(p.value)}`)
-      .join(" ");
-    const xTicks: number[] = [];
-    const step = (xMax - xMin) / 5;
-    for (let i = 0; i <= 5; i++) xTicks.push(xMin + step * i);
-    const yTicks: number[] = [];
-    for (let i = 0; i <= 4; i++)
-      yTicks.push((yMax * i) / 4);
-    return { pathD, xScale, yScale, xTicks, yTicks };
-  }, [points]);
+    const x = (t: number) => (xMax === xMin ? PAD.left + w / 2 : PAD.left + (w * (t - xMin)) / (xMax - xMin));
+    const y = (v: number) => PAD.top + h - (h * v) / yMax;
 
-  if (timestampsMs.length === 0) {
-    return (
-      <div className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
-        <h3 className="mb-2 text-sm font-semibold text-zinc-800">
-          Transaction Activity – Node {nodeLabel}
-        </h3>
-        <div className="flex h-[280px] items-center justify-center text-sm text-zinc-500">
-          No transaction data for this node.
-        </div>
-      </div>
-    );
+    const line = points.map((p, i) => `${i === 0 ? "M" : "L"}${x(p.t).toFixed(1)},${y(p.count).toFixed(1)}`).join(" ");
+    const area =
+      points.length > 1
+        ? `${line} L${x(xMax).toFixed(1)},${y(0).toFixed(1)} L${x(xMin).toFixed(1)},${y(0).toFixed(1)} Z`
+        : "";
+    const yTicks = Array.from(new Set([0, Math.round(yMax / 2), yMax]));
+    const xTicks = xMax === xMin ? [xMin] : Array.from({ length: 4 }, (_, i) => xMin + ((xMax - xMin) * i) / 3);
+
+    return { points, peak, x, y, line, area, yTicks, xTicks, single: points.length === 1 };
+  }, [timestampsMs]);
+
+  if (!chart) {
+    return <div className="py-8 text-center text-xs text-zinc-400">No transactions for this account.</div>;
   }
 
   return (
-    <div className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
-      <h3 className="mb-2 text-sm font-semibold text-zinc-800">
-        Transaction Activity – Node {nodeLabel}
-      </h3>
+    <div>
+      <div className="mb-1 flex items-baseline justify-between text-[11px] text-zinc-500">
+        <span>Transactions in the trailing 72 hours</span>
+        <span>
+          Peak <span className="font-semibold text-zinc-800">{chart.peak}</span>
+          {chart.peak > VELOCITY_THRESHOLD && <span className="ml-1 text-blue-700">(above high-velocity threshold)</span>}
+        </span>
+      </div>
       <svg
-        width="100%"
         viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
-        className="min-h-[280px] max-h-[320px]"
-        preserveAspectRatio="xMidYMid meet"
+        className="h-auto w-full"
+        role="img"
+        aria-label={`Rolling 72 hour transaction count, peak ${chart.peak}`}
       >
-        <g aria-hidden="true">
-          {/* Y-axis label */}
-          <text
-            x={PAD.left - 36}
-            y={CHART_HEIGHT / 2}
-            textAnchor="middle"
-            transform={`rotate(-90, ${PAD.left - 36}, ${CHART_HEIGHT / 2})`}
-            className="fill-zinc-500 text-[10px] font-medium"
-          >
-            72h Moving Avg Transactions
-          </text>
-          {/* X-axis label */}
-          <text
-            x={CHART_WIDTH / 2}
-            y={CHART_HEIGHT - 8}
-            textAnchor="middle"
-            className="fill-zinc-500 text-[10px] font-medium"
-          >
-            Time
-          </text>
-          {/* Y ticks */}
-          {yTicks.map((v, i) => (
-            <g key={i}>
-              <line
-                x1={PAD.left}
-                x2={CHART_WIDTH - PAD.right}
-                y1={yScale(v)}
-                y2={yScale(v)}
-                stroke="rgba(0,0,0,0.06)"
-                strokeWidth="1"
-              />
-              <text
-                x={PAD.left - 6}
-                y={yScale(v) + 3}
-                textAnchor="end"
-                className="fill-zinc-500 text-[9px]"
-              >
-                {v.toFixed(1)}
-              </text>
-            </g>
-          ))}
-          {/* X ticks */}
-          {xTicks.map((t, i) => (
-            <text
-              key={i}
-              x={xScale(t)}
-              y={CHART_HEIGHT - 16}
-              textAnchor="middle"
-              className="fill-zinc-500 text-[9px]"
-            >
-              {formatTime(t)}
+        {chart.yTicks.map((v) => (
+          <g key={v}>
+            <line x1={PAD.left} x2={CHART_WIDTH - PAD.right} y1={chart.y(v)} y2={chart.y(v)} stroke="rgba(0,0,0,0.06)" />
+            <text x={PAD.left - 6} y={chart.y(v) + 3} textAnchor="end" className="fill-zinc-500 text-[10px]">
+              {v}
             </text>
-          ))}
-          {/* Line */}
-          <path
-            d={pathD}
-            fill="none"
-            stroke="rgb(59, 130, 246)"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </g>
+          </g>
+        ))}
+        {/* High-velocity rule: more than N transactions in 72h */}
+        <line
+          x1={PAD.left}
+          x2={CHART_WIDTH - PAD.right}
+          y1={chart.y(VELOCITY_THRESHOLD)}
+          y2={chart.y(VELOCITY_THRESHOLD)}
+          stroke="rgb(37,99,235)"
+          strokeDasharray="4 4"
+          strokeOpacity={0.6}
+        />
+        <text
+          x={CHART_WIDTH - PAD.right}
+          y={chart.y(VELOCITY_THRESHOLD) - 4}
+          textAnchor="end"
+          className="fill-blue-700 text-[10px]"
+        >
+          high-velocity threshold ({VELOCITY_THRESHOLD})
+        </text>
+        {chart.xTicks.map((t, i) => (
+          <text
+            key={i}
+            x={chart.x(t)}
+            y={CHART_HEIGHT - 10}
+            textAnchor={chart.xTicks.length === 1 ? "middle" : i === 0 ? "start" : i === chart.xTicks.length - 1 ? "end" : "middle"}
+            className="fill-zinc-500 text-[10px]"
+          >
+            {formatUtc(t)}
+          </text>
+        ))}
+        {chart.area && <path d={chart.area} fill="rgba(59,130,246,0.12)" />}
+        {chart.single ? (
+          <circle cx={chart.x(chart.points[0]!.t)} cy={chart.y(chart.points[0]!.count)} r={4} fill="rgb(59,130,246)" />
+        ) : (
+          <path d={chart.line} fill="none" stroke="rgb(59,130,246)" strokeWidth={2} strokeLinejoin="round" />
+        )}
       </svg>
     </div>
   );

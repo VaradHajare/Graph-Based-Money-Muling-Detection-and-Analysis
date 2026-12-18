@@ -1,64 +1,44 @@
 /**
- * Transaction time-series for the node activity chart.
+ * Rolling activity series for the account activity chart.
  *
- * Builds a 72-hour moving window over the timeline and applies recency weighting:
- * - The most recent 72 hours of the timeline get weight 0.7 in the displayed metric.
- * - Older windows get the remaining weight (0.3 total) so that recent activity
- *   is emphasized without hiding older patterns.
+ * Each point is the number of transactions in the 72 hours up to and including
+ * its time, the same window the smurfing and high-velocity rules use.
  */
 
-const WINDOW_MS = 72 * 60 * 60 * 1000;
-const RECENCY_WEIGHT_RECENT = 0.7;
-const RECENCY_WEIGHT_OLDER = 0.3;
+const HOUR_MS = 60 * 60 * 1000;
+export const ACTIVITY_WINDOW_MS = 72 * HOUR_MS;
 
-export type TimeSeriesPoint = {
-  /** Window end time (ms). */
+export type ActivityPoint = {
+  /** Sample time (ms since epoch). */
   t: number;
-  /** 72h moving average transaction count for the window ending at t. */
-  rawCount: number;
-  /** Recency weight applied: 0.7 if window is in the last 72h, else 0.3. */
-  weight: number;
-  /** Displayed metric: rawCount * weight (72h moving avg with recency weighting). */
-  value: number;
+  /** Transactions in the 72 hours ending at t. */
+  count: number;
 };
 
 /**
- * Compute 72-hour moving average of transaction count with recency weighting.
- * @param timestampsMs Sorted array of transaction timestamps (ms) for the selected node.
- * @param bucketStepMs Step between window end times (e.g. 1 hour).
+ * Samples the rolling 72-hour transaction count from the first to the last
+ * transaction, using whole-hour steps and at most `maxPoints` samples.
  */
-export function compute72hMovingAverageWithRecency(
-  timestampsMs: number[],
-  bucketStepMs: number = 60 * 60 * 1000,
-): TimeSeriesPoint[] {
+export function rolling72hCounts(timestampsMs: number[], maxPoints = 300): ActivityPoint[] {
   if (timestampsMs.length === 0) return [];
-
   const sorted = [...timestampsMs].sort((a, b) => a - b);
-  const tMin = sorted[0]!;
-  const tMax = sorted[sorted.length - 1]!;
-  const cutoffRecent = tMax - WINDOW_MS; // Windows ending after this are "recent"
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const span = last - first;
+  if (span === 0) return [{ t: first, count: sorted.length }];
 
-  const points: TimeSeriesPoint[] = [];
-  let windowEnd = tMin + WINDOW_MS;
-  if (windowEnd > tMax) windowEnd = tMax;
+  const step = Math.max(HOUR_MS, Math.ceil(span / Math.max(1, maxPoints - 1) / HOUR_MS) * HOUR_MS);
+  const samples: number[] = [];
+  for (let t = first; t < last; t += step) samples.push(t);
+  samples.push(last);
 
-  while (windowEnd <= tMax + bucketStepMs) {
-    const windowStart = windowEnd - WINDOW_MS;
-    let count = 0;
-    for (const t of sorted) {
-      if (t >= windowStart && t <= windowEnd) count += 1;
-      if (t > windowEnd) break;
-    }
-    const isRecent = windowEnd >= cutoffRecent;
-    const weight = isRecent ? RECENCY_WEIGHT_RECENT : RECENCY_WEIGHT_OLDER;
-    points.push({
-      t: windowEnd,
-      rawCount: count,
-      weight,
-      value: count * weight,
-    });
-    windowEnd += bucketStepMs;
+  const points: ActivityPoint[] = [];
+  let hi = 0; // count of timestamps <= t
+  let lo = 0; // count of timestamps <= t - window
+  for (const t of samples) {
+    while (hi < sorted.length && sorted[hi]! <= t) hi += 1;
+    while (lo < sorted.length && sorted[lo]! <= t - ACTIVITY_WINDOW_MS) lo += 1;
+    points.push({ t, count: hi - lo });
   }
-
   return points;
 }
