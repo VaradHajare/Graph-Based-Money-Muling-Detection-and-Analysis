@@ -10,16 +10,20 @@ export function buildGraph(transactions: Transaction[]): GraphData {
   const adjacencyIn = new Map<string, Set<string>>();
   const inDegree = new Map<string, number>();
   const outDegree = new Map<string, number>();
+  const amountIn = new Map<string, number>();
+  const amountOut = new Map<string, number>();
   const transactionCounts = new Map<string, number>();
   const timestamps = new Map<string, Date[]>();
   const timeSeries = new Map<string, AccountTimeSeries>();
-   const edges: GraphEdgeWithMeta[] = [];
+  const edges: GraphEdgeWithMeta[] = [];
 
   const ensureAccount = (accountId: string) => {
     if (!adjacencyOut.has(accountId)) adjacencyOut.set(accountId, new Set());
     if (!adjacencyIn.has(accountId)) adjacencyIn.set(accountId, new Set());
     if (!inDegree.has(accountId)) inDegree.set(accountId, 0);
     if (!outDegree.has(accountId)) outDegree.set(accountId, 0);
+    if (!amountIn.has(accountId)) amountIn.set(accountId, 0);
+    if (!amountOut.has(accountId)) amountOut.set(accountId, 0);
     if (!transactionCounts.has(accountId)) transactionCounts.set(accountId, 0);
     if (!timestamps.has(accountId)) timestamps.set(accountId, []);
     if (!timeSeries.has(accountId)) {
@@ -38,6 +42,9 @@ export function buildGraph(transactions: Transaction[]): GraphData {
 
     outDegree.set(senderId, (outDegree.get(senderId) ?? 0) + 1);
     inDegree.set(receiverId, (inDegree.get(receiverId) ?? 0) + 1);
+
+    amountOut.set(senderId, (amountOut.get(senderId) ?? 0) + amount);
+    amountIn.set(receiverId, (amountIn.get(receiverId) ?? 0) + amount);
 
     transactionCounts.set(senderId, (transactionCounts.get(senderId) ?? 0) + 1);
     transactionCounts.set(
@@ -79,6 +86,8 @@ export function buildGraph(transactions: Transaction[]): GraphData {
     adjacencyIn,
     inDegree,
     outDegree,
+    amountIn,
+    amountOut,
     transactionCounts,
     timestamps,
     timeSeries,

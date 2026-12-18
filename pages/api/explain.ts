@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import type { NodeExplainerContext } from "@/types";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { SCORING_RULES_TEXT } from "@/lib/scoring";
 
 const SYSTEM_INSTRUCTION = `You are an explainer for a transaction risk analysis system. Your role is only to explain. You must NOT compute scores, infer missing data, or generalize beyond the provided inputs. Use only the metrics, thresholds, decision, and observations given. Every claim must trace back to the provided data. Be structured, factual, and precise. No marketing tone, no speculation, no filler.`;
 
@@ -9,8 +10,13 @@ function buildPrompt(ctx: NodeExplainerContext): string {
     "## metrics",
     JSON.stringify(ctx.metrics, null, 2),
     "",
-    "## thresholds (scoring rules – for reference only)",
-    JSON.stringify(ctx.thresholds, null, 2),
+    "## score breakdown (rules that added or removed points, in order)",
+    ctx.scoreBreakdown.length
+      ? ctx.scoreBreakdown.map((c) => `${c.points > 0 ? "+" : ""}${c.points}  ${c.rule}`).join("\n")
+      : "None.",
+    "",
+    "## scoring rules (for reference only)",
+    JSON.stringify(SCORING_RULES_TEXT, null, 2),
     "",
     "## decision",
     JSON.stringify(ctx.decision, null, 2),
@@ -38,7 +44,14 @@ export default async function handler(
     const body = req.body as { context?: NodeExplainerContext };
     const context = body?.context;
 
-    if (!context || typeof context !== "object" || !context.nodeId) {
+    if (
+      !context ||
+      typeof context !== "object" ||
+      typeof context.nodeId !== "string" ||
+      typeof context.metrics !== "object" ||
+      !Array.isArray(context.scoreBreakdown) ||
+      !Array.isArray(context.observations)
+    ) {
       res.status(400).json({
         error:
           "Missing or invalid context (expected { context: NodeExplainerContext }).",

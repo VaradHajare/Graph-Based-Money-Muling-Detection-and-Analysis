@@ -23,23 +23,6 @@ export type DetectionPattern =
   | "layered_shell"
   | "high_velocity";
 
-export type AccountPatternSummary = {
-  accountId: string;
-  cycleLength: 0 | 3 | 4 | 5;
-  smurfingInCount: number;
-  smurfingOutCount: number;
-  hasLayeredShell: boolean;
-  highVelocity: boolean;
-  inDegree: number;
-  outDegree: number;
-  totalTransactions: number;
-  firstTimestamp: Date | null;
-  lastTimestamp: Date | null;
-  detectedPatterns: DetectionPattern[];
-  suspicionScore: number;
-  ringId?: string;
-};
-
 export type GraphAdjacency = Map<string, Set<string>>;
 
 export type AccountTimeSeriesEntry = {
@@ -62,8 +45,14 @@ export type GraphEdgeWithMeta = {
 export type GraphData = {
   adjacencyOut: GraphAdjacency;
   adjacencyIn: GraphAdjacency;
+  /** Number of incoming transactions per account. */
   inDegree: Map<string, number>;
+  /** Number of outgoing transactions per account. */
   outDegree: Map<string, number>;
+  /** Total amount received per account. */
+  amountIn: Map<string, number>;
+  /** Total amount sent per account. */
+  amountOut: Map<string, number>;
   transactionCounts: Map<string, number>;
   timestamps: Map<string, Date[]>;
   timeSeries: Map<string, AccountTimeSeries>;
@@ -77,7 +66,6 @@ export type SuspiciousAccount = {
   ring_id: string;
 };
 
-// @/types.ts (or wherever FraudRing is defined)
 export interface FraudRing {
   ring_id: string;
   member_accounts: string[];
@@ -103,11 +91,29 @@ export type GraphNodeInfo = {
   suspicion_score: number;
   detected_patterns: DetectionPattern[];
   ring_id?: string;
+  /** Number of incoming transactions. */
+  in_degree: number;
+  /** Number of outgoing transactions. */
+  out_degree: number;
+  /** Total amount received. */
+  amount_in: number;
+  /** Total amount sent. */
+  amount_out: number;
 };
 
 export type GraphEdgeInfo = {
   source: string;
   target: string;
+  /** Number of transactions from source to target. */
+  count: number;
+  /** Total amount sent from source to target. */
+  amount: number;
+};
+
+/** One scoring rule's contribution to an account's suspicion score. */
+export type ScoreContribution = {
+  rule: string;
+  points: number;
 };
 
 /** Per-stage timing from the analysis pipeline (real measured times). */
@@ -124,7 +130,11 @@ export type TimingBreakdown = {
   stages: PipelineStageTiming[];
 };
 
-/** Metrics and rules for the explainer LLM (data-grounded only). */
+/**
+ * Data-grounded context for one flagged account, used by the account detail
+ * panel and the explainer LLM. The scoring rules themselves are static and are
+ * attached server-side by /api/explain (see SCORING_RULES_TEXT in lib/scoring.ts).
+ */
 export type NodeExplainerContext = {
   nodeId: string;
   metrics: {
@@ -140,16 +150,8 @@ export type NodeExplainerContext = {
     suspicionScore: number;
     ringId: string;
   };
-  /** Thresholds and rules used by the scoring system (for LLM to reference only). */
-  thresholds: {
-    smurfingInOut: { minToFlag: number; tiers: string };
-    highVelocity: { maxTxIn72h: number };
-    layeredShell: { contributes: number };
-    cycleScores: string;
-    multiPatternBonus: string;
-    degreeMitigation: string;
-    longSpanMitigation: string;
-  };
+  /** Every rule that added or removed points, in the order they were applied. */
+  scoreBreakdown: ScoreContribution[];
   /** Decision from the pipeline: flagged or not. */
   decision: {
     flagged: boolean;
@@ -167,7 +169,7 @@ export type AnalyzeApiResponse = {
   nodeTimestamps?: Record<string, number[]>;
   /** Per-stage timing for Processing Time hover breakdown. */
   timingBreakdown?: TimingBreakdown;
-  /** Per-node context for the explainer LLM. */
+  /** Context for each flagged account (score breakdown, metrics, observations). */
   nodeExplainerContext?: Record<string, NodeExplainerContext>;
 };
 

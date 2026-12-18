@@ -1,46 +1,50 @@
-import type { AnalysisResult, NodeExplainerContext } from "@/types";
+import type { NodeExplainerContext, ScoreContribution, SuspiciousAccount } from "@/types";
 import type { AccountScoreContext } from "./scoring";
 
 /**
- * Builds per-node explainer context for the LLM.
- * Uses only pipeline data and documented thresholds; no inference.
+ * Builds context for each flagged account: metrics, the score breakdown and
+ * plain observations. Uses only pipeline data; nothing is inferred.
  */
 export function buildNodeExplainerContexts(
   accountContexts: Map<string, AccountScoreContext>,
-  analysis: AnalysisResult,
+  suspiciousAccounts: SuspiciousAccount[],
+  breakdowns: Map<string, ScoreContribution[]>,
 ): Record<string, NodeExplainerContext> {
   const out: Record<string, NodeExplainerContext> = {};
 
-  for (const [accountId, ctx] of accountContexts) {
-    const suspicious = analysis.suspicious_accounts.find(
-      (a) => a.account_id === accountId,
-    );
-    const flagged = !!suspicious;
-    const suspicionScore = suspicious?.suspicion_score ?? 0;
-    const detectedPatterns = suspicious?.detected_patterns ?? [];
-    const ringId = suspicious?.ring_id ?? ctx.ringId ?? "";
+  for (const suspicious of suspiciousAccounts) {
+    const accountId = suspicious.account_id;
+    const ctx = accountContexts.get(accountId);
+    if (!ctx) continue;
 
+    const scoreBreakdown = breakdowns.get(accountId) ?? [];
     const observations: string[] = [];
-    if (ctx.cycleLength === 3) observations.push("Account is in a 3-cycle fraud ring.");
-    if (ctx.cycleLength === 4) observations.push("Account is in a 4-cycle fraud ring.");
-    if (ctx.cycleLength === 5) observations.push("Account is in a 5-cycle fraud ring.");
-    if (ctx.smurfingInCount >= 10) observations.push(`Smurfing-in: ${ctx.smurfingInCount} unique senders in a 72h window (threshold ≥10).`);
-    if (ctx.smurfingOutCount >= 10) observations.push(`Smurfing-out: ${ctx.smurfingOutCount} unique receivers in a 72h window (threshold ≥10).`);
-    if (ctx.hasLayeredShell) observations.push("Account is part of a layered shell structure.");
-    if (ctx.highVelocity) observations.push("High velocity: more than 8 transactions in a 72h window.");
-    if (ctx.inDegree > 50 && ctx.outDegree <= 5) observations.push("Degree-based mitigation applied: high in-degree and low out-degree.");
-    if (ctx.firstTimestamp && ctx.lastTimestamp) {
-      const spanMs = ctx.lastTimestamp.getTime() - ctx.firstTimestamp.getTime();
-      const sixMonthsMs = 6 * 30 * 24 * 60 * 60 * 1000;
-      if (spanMs > sixMonthsMs) observations.push("Long timespan mitigation applied: activity span > 6 months.");
-    }
-    if (detectedPatterns.length >= 2) observations.push("Multiple patterns detected; bonus applied.");
-    if (!flagged && ctx.ringId) observations.push("Account is in a ring but score was clamped to 0 or below threshold.");
-    if (!flagged && !ctx.ringId) observations.push("Account is not in any detected fraud ring.");
 
-    const reason = flagged
-      ? `Score ${suspicionScore} (threshold > 0); patterns: ${detectedPatterns.join(", ") || "none"}.`
-      : "Score ≤ 0 or not in a ring; not flagged.";
+    if (ctx.cycleLength) {
+      observations.push(`Account is part of a ${ctx.cycleLength}-hop money mule cycle.`);
+    }
+    if (ctx.smurfingInCount > 0) {
+      observations.push(`Fan-in: ${ctx.smurfingInCount} unique senders within a 72h window.`);
+    }
+    if (ctx.smurfingOutCount > 0) {
+      observations.push(`Fan-out: ${ctx.smurfingOutCount} unique receivers within a 72h window.`);
+    }
+    if (ctx.hasLayeredShell) {
+      observations.push("Account is on a layering chain that passes through low-activity shell accounts.");
+    }
+    if (ctx.highVelocity) {
+      observations.push("High velocity: more than 8 transactions within a 72h window.");
+    }
+    for (const c of scoreBreakdown) {
+      if (c.points < 0) observations.push(`Mitigation applied: ${c.rule} (${c.points}).`);
+    }
+    if (suspicious.ring_id) {
+      observations.push(`Assigned to fraud ring ${suspicious.ring_id}.`);
+    }
+
+    const rawTotal = scoreBreakdown.reduce((sum, c) => sum + c.points, 0);
+    const clampNote =
+      rawTotal > 100 ? ` Raw total ${rawTotal} was capped at 100.` : "";
 
     out[accountId] = {
       nodeId: accountId,
@@ -53,23 +57,15 @@ export function buildNodeExplainerContexts(
         smurfingOutCount: ctx.smurfingOutCount,
         hasLayeredShell: ctx.hasLayeredShell,
         highVelocity: ctx.highVelocity,
-        detectedPatterns: Array.from(ctx.detectedPatterns.values()).sort(),
-        suspicionScore,
-        ringId,
+        detectedPatterns: suspicious.detected_patterns,
+        suspicionScore: suspicious.suspicion_score,
+        ringId: suspicious.ring_id,
       },
-      thresholds: {
-        smurfingInOut: {
-          minToFlag: 10,
-          tiers: "≥10: +25; ≥20: +35; ≥30: +45 (max of in/out used).",
-        },
-        highVelocity: { maxTxIn72h: 8 },
-        layeredShell: { contributes: 40 },
-        cycleScores: "cycle_length_3: +45; cycle_length_4: +40; cycle_length_5: +35.",
-        multiPatternBonus: "2+ patterns: +20.",
-        degreeMitigation: "inDegree > 50 and outDegree ≤ 5: −40.",
-        longSpanMitigation: "Activity span > 6 months: −20.",
+      scoreBreakdown,
+      decision: {
+        flagged: true,
+        reason: `Score ${suspicious.suspicion_score} is above 0; patterns: ${suspicious.detected_patterns.join(", ") || "none"}.${clampNote}`,
       },
-      decision: { flagged, reason },
       observations,
     };
   }
