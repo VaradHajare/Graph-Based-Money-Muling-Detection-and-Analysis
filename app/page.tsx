@@ -40,6 +40,7 @@ export default function Home() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [highlightedRingId, setHighlightedRingId] = useState<string | null>(null);
   const [insights, setInsights] = useState<string | null>(null);
+  const [insightsModel, setInsightsModel] = useState("");
   const [insightsLoading, setInsightsLoading] = useState(false);
   const [insightsError, setInsightsError] = useState<string>("");
   // Explorer filters
@@ -70,9 +71,13 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ analysis: result.analysis }),
       });
-      const data = (await res.json().catch(() => ({}))) as { insights?: string; error?: string };
-      if (!res.ok || data.error) setInsightsError(data.error ?? `Request failed (${res.status}).`);
-      else setInsights(data.insights ?? "");
+      const data = (await res.json().catch(() => ({}))) as { insights?: string; model?: string; error?: string };
+      if (!res.ok || data.error) {
+        setInsightsError(data.error ?? `Request failed (${res.status}).`);
+      } else {
+        setInsights(data.insights ?? "");
+        setInsightsModel(data.model ?? "");
+      }
     } catch (e) {
       setInsightsError(e instanceof Error ? e.message : "Request failed.");
     } finally {
@@ -442,7 +447,7 @@ export default function Home() {
               <div className="rounded-lg border border-violet-100 bg-white shadow-sm">
                 <div className="flex items-center gap-2 border-b border-violet-100 bg-violet-50 px-4 py-2">
                   <span className="text-[10px] font-semibold uppercase tracking-widest text-violet-500">
-                    Groq · Llama 3.3 70B
+                    {insightsModel ? `Groq · ${insightsModel}` : "Groq"}
                   </span>
                 </div>
                 <div className="px-5 py-4 text-sm text-zinc-800">

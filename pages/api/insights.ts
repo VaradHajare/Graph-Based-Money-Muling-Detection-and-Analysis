@@ -72,10 +72,31 @@ Concrete investigative actions: which accounts to freeze, what transaction recor
 Write the report in professional AML analyst style. Be direct and specific — no filler text.`;
 }
 
-export default async function handler(
-  req: NextApiRequest,
-  res: NextApiResponse<{ insights: string } | { error: string }>,
-) {
+/** Used when GROQ_MODEL is not set. Groq retires models regularly; see console.groq.com/docs/deprecations. */
+const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+
+type InsightsResponse = { insights: string; model: string } | { error: string };
+
+/** Turns a Groq API failure into a message that says what to fix. */
+function describeGroqError(err: unknown, model: string): { status: number; error: string } {
+  if (err instanceof Groq.APIError) {
+    if (err.status === 401) {
+      return { status: 502, error: "Groq rejected the API key. Check GROQ_API_KEY." };
+    }
+    if (err.status === 404) {
+      return {
+        status: 502,
+        error: `Groq has no model "${model}" for this API key. It may have been retired. Set GROQ_MODEL to a model listed in your Groq console.`,
+      };
+    }
+    if (err.status === 429) {
+      return { status: 503, error: "Groq rate limit reached. Wait a minute and try again." };
+    }
+  }
+  return { status: 502, error: err instanceof Error ? err.message : "Groq API request failed." };
+}
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse<InsightsResponse>) {
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     res.status(405).json({ error: "Method Not Allowed" });
@@ -84,7 +105,7 @@ export default async function handler(
 
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
-    res.status(500).json({ error: "GROQ_API_KEY not configured." });
+    res.status(503).json({ error: "Report generation is not set up. Set GROQ_API_KEY on the server." });
     return;
   }
 
@@ -94,11 +115,18 @@ export default async function handler(
     return;
   }
 
+  const model = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
+  // gpt-oss models think before answering and that counts toward the token limit,
+  // so keep the thinking short and leave it out of the response.
+  const reasoningOptions = model.startsWith("openai/gpt-oss")
+    ? { reasoning_effort: "low" as const, include_reasoning: false }
+    : {};
+
   try {
     const groq = new Groq({ apiKey });
 
     const completion = await groq.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
+      model,
       messages: [
         {
           role: "system",
@@ -111,13 +139,25 @@ export default async function handler(
         },
       ],
       temperature: 0.2,
-      max_tokens: 2500,
+      max_completion_tokens: 6000,
+      ...reasoningOptions,
     });
 
-    const insights = completion.choices[0]?.message?.content ?? "";
-    res.status(200).json({ insights });
+    const choice = completion.choices[0];
+    const insights = choice?.message?.content?.trim() ?? "";
+    if (!insights) {
+      res.status(502).json({
+        error:
+          choice?.finish_reason === "length"
+            ? "The model ran out of tokens before writing the report. Try again or set GROQ_MODEL to another model."
+            : "Groq returned an empty report.",
+      });
+      return;
+    }
+    res.status(200).json({ insights, model: completion.model || model });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Groq API request failed.";
-    res.status(500).json({ error: message });
+    const { status, error } = describeGroqError(err, model);
+    console.error("Groq insights request failed", err);
+    res.status(status).json({ error });
   }
 }

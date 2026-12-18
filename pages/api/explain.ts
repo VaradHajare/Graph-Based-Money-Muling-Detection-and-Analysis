@@ -1,7 +1,13 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import type { NodeExplainerContext } from "@/types";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenerativeAI, GoogleGenerativeAIFetchError } from "@google/generative-ai";
 import { SCORING_RULES_TEXT } from "@/lib/scoring";
+
+/**
+ * Used when GEMINI_MODEL is not set. This alias always points at Google's newest
+ * Flash model, so it keeps working when a dated model is retired.
+ */
+const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
 
 const SYSTEM_INSTRUCTION = `You are an explainer for a transaction risk analysis system. Your role is only to explain. You must NOT compute scores, infer missing data, or generalize beyond the provided inputs. Use only the metrics, thresholds, decision, and observations given. Every claim must trace back to the provided data. Be structured, factual, and precise. No marketing tone, no speculation, no filler.`;
 
@@ -40,6 +46,8 @@ export default async function handler(
     return;
   }
 
+  const modelName = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+
   try {
     const body = req.body as { context?: NodeExplainerContext };
     const context = body?.context;
@@ -62,15 +70,14 @@ export default async function handler(
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       res.status(503).json({
-        error:
-          "LLM not configured. Set GEMINI_API_KEY for node explanations.",
+        error: "AI explanations are not set up. Set GEMINI_API_KEY on the server.",
       });
       return;
     }
 
     const genAI = new GoogleGenerativeAI(apiKey);
     const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
+      model: modelName,
       systemInstruction: SYSTEM_INSTRUCTION,
     });
 
@@ -85,8 +92,28 @@ export default async function handler(
 
     res.status(200).json({ explanation });
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Unknown explain error.";
-    res.status(500).json({ error: message });
+    console.error("Gemini explain request failed", error);
+    const { status, error: message } = describeGeminiError(error, modelName);
+    res.status(status).json({ error: message });
   }
+}
+
+/** Turns a Gemini API failure into a message that says what to fix. */
+function describeGeminiError(err: unknown, model: string): { status: number; error: string } {
+  if (err instanceof GoogleGenerativeAIFetchError) {
+    // An invalid key comes back as 400 with "API key not valid" in the message.
+    if (err.status === 401 || err.status === 403 || (err.status === 400 && /api key/i.test(err.message))) {
+      return { status: 502, error: "Gemini rejected the API key. Check GEMINI_API_KEY." };
+    }
+    if (err.status === 404) {
+      return {
+        status: 502,
+        error: `Gemini has no model "${model}" for this API key. It may have been retired. Set GEMINI_MODEL to a current model.`,
+      };
+    }
+    if (err.status === 429) {
+      return { status: 503, error: "Gemini rate limit reached. Wait a minute and try again." };
+    }
+  }
+  return { status: 502, error: err instanceof Error ? err.message : "Gemini request failed." };
 }

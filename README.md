@@ -26,8 +26,8 @@ The system constructs a directed transaction graph server-side, runs specialized
 | Styling | Tailwind CSS v4 |
 | Graph Visualization | Custom HTML5 Canvas renderer and force layout (no graph library) |
 | CSV Parsing | PapaParse |
-| AI Report | Groq API — `llama-3.3-70b-versatile` |
-| AI Account Explanations | Google Gemini — `gemini-2.5-flash` |
+| AI Report | Groq API — `openai/gpt-oss-120b` by default (`GROQ_MODEL`) |
+| AI Account Explanations | Google Gemini — `gemini-flash-latest` by default (`GEMINI_MODEL`) |
 | Markdown Rendering | react-markdown |
 | Tests | Vitest |
 | Deployment | Vercel |
@@ -222,7 +222,7 @@ Tabular view of all detected rings, sorted by risk score descending. Click a rin
 
 ### 4.7 AI Investigative Report (Groq)
 
-After analysis, analysts can click **Generate Report** to send all ring and account data to Groq's `llama-3.3-70b-versatile` model. The model returns a structured **5-section AML investigative report**:
+After analysis, analysts can click **Generate Report** to send all ring and account data to a Groq model (`openai/gpt-oss-120b` unless `GROQ_MODEL` says otherwise). The model returns a structured **5-section AML investigative report**:
 
 1. **Executive Summary** — high-level threat overview
 2. **Ring-by-Ring Analysis** — methodology, operational mechanics, critical nodes
@@ -280,7 +280,7 @@ Cycle members usually have only two transactions each, so they also qualified as
 | Route | Method | Description |
 |---|---|---|
 | `/api/analyze` | POST | Accepts `{ csv: string }` (request body up to 10 MB), runs the full detection pipeline, returns `AnalyzeApiResponse`. Invalid CSVs return 400 with a message naming the problem row |
-| `/api/insights` | POST | Accepts `{ analysis: AnalysisResult }`, calls Groq, returns `{ insights: string }`. Needs `GROQ_API_KEY` |
+| `/api/insights` | POST | Accepts `{ analysis: AnalysisResult }`, calls Groq, returns `{ insights: string, model: string }`. Needs `GROQ_API_KEY` (returns 503 without it) |
 | `/api/explain` | POST | Accepts `{ context: NodeExplainerContext }` for one flagged account, calls Gemini, returns `{ explanation: string }`. Needs `GEMINI_API_KEY` (returns 503 without it) |
 
 `AnalyzeApiResponse` contains:
@@ -360,6 +360,8 @@ Optionally, enable the AI features by copying `.env.example` to `.env.local` and
 GROQ_API_KEY=your_groq_api_key_here      # "Generate Report"
 GEMINI_API_KEY=your_gemini_api_key_here  # "Explain with AI"
 ```
+
+Groq and Google retire models every few months. If a button reports that a model no longer exists, set `GROQ_MODEL` or `GEMINI_MODEL` to a current model ID from the provider's model list. No code change is needed. On Vercel, add the same variables under Settings → Environment Variables for both Production and Preview, then redeploy.
 
 Detection, scoring and the UI work without either key.
 
