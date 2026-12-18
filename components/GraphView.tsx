@@ -1,524 +1,233 @@
 "use client";
 
-import type { AnalyzeApiResponse } from "@/types";
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AnalyzeApiResponse, GraphNodeInfo } from "@/types";
+import { GraphEngine } from "@/components/graph/GraphEngine";
+import { PATTERN_CONFIG, RISK_LEVELS, formatAmount, riskLevel } from "@/lib/riskDisplay";
 
 type GraphViewProps = {
   result: AnalyzeApiResponse;
+  selectedNodeId: string | null;
+  highlightedRingId: string | null;
+  onSelectNode: (id: string | null) => void;
 };
 
-const RISK_LEVELS = [
-  { min: 0,  max: 20,  label: "Normal / Very Low", color: "#86efac" },
-  { min: 20, max: 40,  label: "Low",                color: "#eab308" },
-  { min: 40, max: 60,  label: "Moderate",           color: "#f97316" },
-  { min: 60, max: 80,  label: "High",               color: "#ef4444" },
-  { min: 80, max: 101, label: "Severe",              color: "#1e1b4b" },
-] as const;
+/** Above this many accounts the graph opens focused on suspicious accounts and their counterparties. */
+const FOCUS_THRESHOLD = 400;
 
-function getRiskColor(score: number) {
-  return RISK_LEVELS.find((r) => score >= r.min && score < r.max)?.color ?? "#86efac";
-}
+const controlButton =
+  "flex h-8 w-8 items-center justify-center rounded-md border border-zinc-300 bg-white text-zinc-700 shadow-sm hover:bg-zinc-100 active:bg-zinc-200 text-base font-semibold leading-none select-none";
 
-function getLabelColor(score: number) {
-  return score >= 40 ? "#ffffff" : "#111827";
-}
-
-interface NodeState {
-  id: string;
-  label: string;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  color: string;
-  labelColor: string;
-  score: number;
-  patterns: string;
-  ring_id: string;
-  riskLabel: string;
-}
-
-interface EdgeState {
-  source: string;
-  target: string;
-}
-
-export function GraphView({ result }: GraphViewProps) {
+export function GraphView({ result, selectedNodeId, highlightedRingId, onSelectNode }: GraphViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const animFrameRef = useRef<number>(0);
-  const nodesRef = useRef<NodeState[]>([]);
-  const edgesRef = useRef<EdgeState[]>([]);
-  const cameraRef = useRef({ x: 0, y: 0, scale: 1 });
-  const isDraggingRef = useRef(false);
-  const dragStartRef = useRef({ x: 0, y: 0, camX: 0, camY: 0 });
-  const pinnedNodeRef = useRef<string | null>(null);
-  const dragNodeRef = useRef<NodeState | null>(null);
-  const simulationDoneRef = useRef(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-
+  const engineRef = useRef<GraphEngine | null>(null);
+  const onSelectRef = useRef(onSelectNode);
+  const selectedFromGraphRef = useRef<string | null>(null);
   const [tooltip, setTooltip] = useState<{
-    node: NodeState;
+    node: GraphNodeInfo;
     px: number;
     py: number;
+    width: number;
+    height: number;
   } | null>(null);
 
-  // ── Build nodes & edges once per result ──────────────────────────────────
+  const totalNodes = result.graphNodes.length;
+  const flaggedIds = useMemo(
+    () => new Set(result.graphNodes.filter((n) => n.suspicion_score > 0).map((n) => n.id)),
+    [result],
+  );
+  const canFocus = flaggedIds.size > 0 && totalNodes > FOCUS_THRESHOLD;
+  const [showAll, setShowAll] = useState(!canFocus);
+
+  const ringMembers = useMemo(() => {
+    if (!highlightedRingId) return null;
+    const ring = result.analysis.fraud_rings.find((r) => r.ring_id === highlightedRingId);
+    return ring ? new Set(ring.member_accounts) : null;
+  }, [highlightedRingId, result]);
+
+  const { nodes, edges } = useMemo(() => {
+    if (showAll || !canFocus) return { nodes: result.graphNodes, edges: result.graphEdges };
+    // Suspicious accounts, anything the user is looking at, and their direct counterparties.
+    const anchors = new Set(flaggedIds);
+    if (selectedNodeId) anchors.add(selectedNodeId);
+    for (const id of ringMembers ?? []) anchors.add(id);
+    const keep = new Set(anchors);
+    for (const e of result.graphEdges) {
+      if (anchors.has(e.source)) keep.add(e.target);
+      if (anchors.has(e.target)) keep.add(e.source);
+    }
+    return {
+      nodes: result.graphNodes.filter((n) => keep.has(n.id)),
+      edges: result.graphEdges.filter((e) => keep.has(e.source) && keep.has(e.target)),
+    };
+  }, [showAll, canFocus, result, flaggedIds, selectedNodeId, ringMembers]);
+
   useEffect(() => {
-    const n = result.graphNodes.length;
-    if (n === 0) return;
+    onSelectRef.current = onSelectNode;
+  }, [onSelectNode]);
 
-    const cols = Math.ceil(Math.sqrt(n * 1.6));
-    const spacing = 180;
-
-    nodesRef.current = result.graphNodes.map((node, i) => {
-      const score = node.suspicion_score ?? 0;
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      return {
-        id: node.id,
-        label: node.id.replace(/^ACC_/, ""),
-        x: (col - cols / 2) * spacing + (Math.random() - 0.5) * 60,
-        y: (row - Math.ceil(n / cols) / 2) * spacing + (Math.random() - 0.5) * 60,
-        vx: 0,
-        vy: 0,
-        radius: score >= 60 ? 36 : score >= 40 ? 30 : 24,
-        color: getRiskColor(score),
-        labelColor: getLabelColor(score),
-        score,
-        patterns: node.detected_patterns.join(", ") || "None",
-        ring_id: node.ring_id ?? "",
-        riskLabel: RISK_LEVELS.find((r) => score >= r.min && score < r.max)?.label ?? "Normal / Very Low",
-      };
-    });
-
-    edgesRef.current = result.graphEdges.map((e) => ({
-      source: e.source,
-      target: e.target,
-    }));
-
-    simulationDoneRef.current = false;
-    cameraRef.current = { x: 0, y: 0, scale: 1 };
-  }, [result]);
-
-  // ── Force simulation step ─────────────────────────────────────────────────
-  const runSimulationStep = useCallback((alpha: number) => {
-    const nodes = nodesRef.current;
-    const edges = edgesRef.current;
-    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-
-    // Repulsion
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const a = nodes[i]!;
-        const b = nodes[j]!;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-        const minDist = (a.radius + b.radius) * 4.0;
-        if (dist < minDist) {
-          const force = ((minDist - dist) / dist) * alpha * 2.0;
-          a.vx -= dx * force;
-          a.vy -= dy * force;
-          b.vx += dx * force;
-          b.vy += dy * force;
-        }
-      }
-    }
-
-    // Edge attraction
-    for (const edge of edges) {
-      const a = nodeMap.get(edge.source);
-      const b = nodeMap.get(edge.target);
-      if (!a || !b || a === b) continue;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-      const ideal = (a.radius + b.radius) * 5.0;
-      const force = ((dist - ideal) / dist) * alpha * 0.25;
-      a.vx += dx * force;
-      a.vy += dy * force;
-      b.vx -= dx * force;
-      b.vy -= dy * force;
-    }
-
-    // Gravity + damping + integrate
-    for (const n of nodes) {
-      if (pinnedNodeRef.current === n.id) continue;
-      n.vx += -n.x * alpha * 0.012;
-      n.vy += -n.y * alpha * 0.012;
-      n.vx *= 0.72;
-      n.vy *= 0.72;
-      n.x += n.vx;
-      n.y += n.vy;
-    }
-  }, []);
-
-  // ── Draw ──────────────────────────────────────────────────────────────────
-  const draw = useCallback(() => {
+  // Create the canvas engine once.
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const W = canvas.width;
-    const H = canvas.height;
-    const { x: camX, y: camY, scale } = cameraRef.current;
-
-    ctx.clearRect(0, 0, W, H);
-
-    // Subtle grid background
-    ctx.save();
-    ctx.strokeStyle = "rgba(148,163,184,0.12)";
-    ctx.lineWidth = 1;
-    const gridSize = 40 * scale;
-    const offX = ((camX % gridSize) + gridSize) % gridSize;
-    const offY = ((camY % gridSize) + gridSize) % gridSize;
-    for (let gx = offX; gx < W; gx += gridSize) {
-      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke();
-    }
-    for (let gy = offY; gy < H; gy += gridSize) {
-      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
-    }
-    ctx.restore();
-
-    ctx.save();
-    ctx.translate(W / 2 + camX, H / 2 + camY);
-    ctx.scale(scale, scale);
-
-    const nodes = nodesRef.current;
-    const edges = edgesRef.current;
-    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-
-    // ── Edges + Arrows ────────────────────────────────────────────────────
-    for (const edge of edges) {
-      const src = nodeMap.get(edge.source);
-      const tgt = nodeMap.get(edge.target);
-      if (!src || !tgt || src === tgt) continue;
-
-      const dx = tgt.x - src.x;
-      const dy = tgt.y - src.y;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      if (dist < 1) continue;
-
-      const nx = dx / dist;
-      const ny = dy / dist;
-
-      // Start at edge of source circle
-      const startX = src.x + nx * src.radius;
-      const startY = src.y + ny * src.radius;
-
-      // Arrowhead dimensions
-      const arrowLen = 14;
-      const arrowW  = 6;
-
-      // End of line = before arrowhead base
-      const lineEndX = tgt.x - nx * (tgt.radius + arrowLen);
-      const lineEndY = tgt.y - ny * (tgt.radius + arrowLen);
-
-      // Arrow tip = surface of target circle
-      const tipX = tgt.x - nx * tgt.radius;
-      const tipY = tgt.y - ny * tgt.radius;
-
-      // Arrow base corners (perpendicular to direction)
-      const bx1 = lineEndX - ny * arrowW;
-      const by1 = lineEndY + nx * arrowW;
-      const bx2 = lineEndX + ny * arrowW;
-      const by2 = lineEndY - nx * arrowW;
-
-      // Draw line
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(lineEndX, lineEndY);
-      ctx.strokeStyle = "#64748b";
-      ctx.lineWidth = 2;
-      ctx.globalAlpha = 0.8;
-      ctx.stroke();
-
-      // Draw filled arrowhead
-      ctx.beginPath();
-      ctx.moveTo(tipX, tipY);
-      ctx.lineTo(bx1, by1);
-      ctx.lineTo(bx2, by2);
-      ctx.closePath();
-      ctx.fillStyle = "#64748b";
-      ctx.globalAlpha = 0.9;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-
-    // ── Nodes ─────────────────────────────────────────────────────────────
-    for (const node of nodes) {
-      // Drop shadow
-      ctx.save();
-      ctx.shadowColor = "rgba(0,0,0,0.22)";
-      ctx.shadowBlur = 10;
-      ctx.shadowOffsetY = 3;
-
-      // Circle fill
-      ctx.beginPath();
-      ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
-      ctx.fillStyle = node.color;
-      ctx.fill();
-      ctx.restore();
-
-      // Border ring
-      ctx.beginPath();
-      ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(0,0,0,0.2)";
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      // Label INSIDE node
-      const fontSize = Math.max(7, Math.min(11, node.radius * 0.48));
-      ctx.font = `700 ${fontSize}px ui-monospace, 'Cascadia Code', monospace`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = node.labelColor;
-
-      // Truncate label if too long
-      const maxW = node.radius * 1.75;
-      const fullLabel = node.label;
-      let displayLabel = fullLabel;
-      if (ctx.measureText(fullLabel).width > maxW) {
-        // Trim to fit
-        let lo = 0, hi = fullLabel.length;
-        while (lo < hi) {
-          const mid = Math.ceil((lo + hi) / 2);
-          if (ctx.measureText(fullLabel.slice(0, mid) + "…").width <= maxW) {
-            lo = mid;
-          } else {
-            hi = mid - 1;
-          }
-        }
-        displayLabel = fullLabel.slice(0, lo) + (lo < fullLabel.length ? "…" : "");
-      }
-      ctx.fillText(displayLabel, node.x, node.y);
-    }
-
-    ctx.restore();
-  }, []);
-
-  // ── Animation loop ────────────────────────────────────────────────────────
-  useEffect(() => {
-    let alpha = 1.0;
-    const COOL = 0.975;
-    const MIN_ALPHA = 0.005;
-
-    function loop() {
-      if (!simulationDoneRef.current) {
-        runSimulationStep(alpha);
-        alpha = Math.max(MIN_ALPHA, alpha * COOL);
-        if (alpha <= MIN_ALPHA) simulationDoneRef.current = true;
-      }
-      draw();
-      animFrameRef.current = requestAnimationFrame(loop);
-    }
-
-    animFrameRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(animFrameRef.current);
-  }, [draw, runSimulationStep]);
-
-  // ── Resize observer ───────────────────────────────────────────────────────
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const container = containerRef.current;
-    if (!canvas || !container) return;
-
-    const ro = new ResizeObserver(() => {
-      canvas.width  = container.clientWidth;
-      canvas.height = container.clientHeight;
+    const engine = new GraphEngine(canvas, {
+      onHover: (node, px, py, width, height) => setTooltip(node ? { node, px, py, width, height } : null),
+      onSelect: (id) => {
+        selectedFromGraphRef.current = id;
+        onSelectRef.current(id);
+      },
     });
-    ro.observe(container);
-    canvas.width  = container.clientWidth;
-    canvas.height = container.clientHeight;
-    return () => ro.disconnect();
+    engineRef.current = engine;
+    return () => {
+      engine.destroy();
+      engineRef.current = null;
+    };
   }, []);
 
-  // ── Pointer utilities ─────────────────────────────────────────────────────
-  function worldPos(e: React.MouseEvent<HTMLCanvasElement>) {
-    const canvas = canvasRef.current!;
-    const rect   = canvas.getBoundingClientRect();
-    const { x: camX, y: camY, scale } = cameraRef.current;
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
-    const wx = (px - canvas.width  / 2 - camX) / scale;
-    const wy = (py - canvas.height / 2 - camY) / scale;
-    return { wx, wy, px, py };
-  }
+  useEffect(() => {
+    engineRef.current?.setData(nodes, edges);
+  }, [nodes, edges]);
 
-  function hitNode(wx: number, wy: number) {
-    for (const n of [...nodesRef.current].reverse()) {
-      const dx = n.x - wx;
-      const dy = n.y - wy;
-      if (Math.sqrt(dx * dx + dy * dy) <= n.radius + 6) return n;
+  useEffect(() => {
+    engineRef.current?.setSelection(selectedNodeId, ringMembers);
+  }, [selectedNodeId, ringMembers]);
+
+  // Centre on accounts picked outside the graph (explorer, tables); clicks in the graph keep the camera still.
+  useEffect(() => {
+    if (selectedNodeId && selectedNodeId !== selectedFromGraphRef.current) {
+      engineRef.current?.focusOn(selectedNodeId);
     }
-    return null;
-  }
+    selectedFromGraphRef.current = null;
+  }, [selectedNodeId]);
 
-  function onMouseDown(e: React.MouseEvent<HTMLCanvasElement>) {
-    const { wx, wy } = worldPos(e);
-    const node = hitNode(wx, wy);
-    if (node) {
-      dragNodeRef.current  = node;
-      pinnedNodeRef.current = node.id;
-      simulationDoneRef.current = false; // restart sim so neighbours react
-    } else {
-      isDraggingRef.current = true;
-      dragStartRef.current  = {
-        x: e.clientX, y: e.clientY,
-        camX: cameraRef.current.x,
-        camY: cameraRef.current.y,
-      };
-    }
-  }
-
-  function onMouseMove(e: React.MouseEvent<HTMLCanvasElement>) {
-    const { wx, wy, px, py } = worldPos(e);
-
-    if (dragNodeRef.current) {
-      dragNodeRef.current.x  = wx;
-      dragNodeRef.current.y  = wy;
-      dragNodeRef.current.vx = 0;
-      dragNodeRef.current.vy = 0;
-      return;
-    }
-
-    if (isDraggingRef.current) {
-      cameraRef.current.x = dragStartRef.current.camX + (e.clientX - dragStartRef.current.x);
-      cameraRef.current.y = dragStartRef.current.camY + (e.clientY - dragStartRef.current.y);
-      return;
-    }
-
-    const node = hitNode(wx, wy);
-    if (node) {
-      setTooltip({ node, px, py });
-      canvasRef.current!.style.cursor = "pointer";
-    } else {
-      setTooltip(null);
-      canvasRef.current!.style.cursor = "grab";
-    }
-  }
-
-  function onMouseUp() {
-    dragNodeRef.current   = null;
-    isDraggingRef.current = false;
-    pinnedNodeRef.current = null;
-  }
-
-  function onWheel(e: React.WheelEvent<HTMLCanvasElement>) {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    cameraRef.current.scale = Math.min(5, Math.max(0.05, cameraRef.current.scale * factor));
-  }
-
-  function zoomBy(factor: number) {
-    cameraRef.current.scale = Math.min(5, Math.max(0.05, cameraRef.current.scale * factor));
-  }
-
-  function resetView() {
-    cameraRef.current = { x: 0, y: 0, scale: 1 };
-  }
+  useEffect(() => {
+    if (ringMembers) engineRef.current?.fitToView(true, ringMembers);
+  }, [ringMembers]);
 
   return (
-    <div className="relative h-[600px] w-full rounded-lg border border-zinc-200 bg-slate-50 shadow-sm overflow-hidden">
-      <div ref={containerRef} className="h-full w-full">
+    <div className="relative h-[600px] w-full overflow-hidden rounded-lg border border-zinc-200 bg-slate-50 shadow-sm">
+      <div className="h-full w-full">
         <canvas
           ref={canvasRef}
-          onMouseDown={onMouseDown}
-          onMouseMove={onMouseMove}
-          onMouseUp={onMouseUp}
-          onMouseLeave={onMouseUp}
-          onWheel={onWheel}
-          style={{ display: "block", cursor: "grab" }}
+          role="img"
+          aria-label={`Transaction graph with ${nodes.length} accounts and ${edges.length} connections`}
+          style={{ display: "block", cursor: "grab", touchAction: "none" }}
         />
       </div>
+
+      {/* View toggle */}
+      {canFocus && (
+        <div className="absolute left-2 top-2 flex items-center gap-2 rounded-md border border-zinc-200 bg-white/95 px-2.5 py-1.5 text-[11px] text-zinc-600 shadow-sm">
+          <span>
+            {showAll ? (
+              <>All {totalNodes.toLocaleString()} accounts</>
+            ) : (
+              <>
+                {nodes.length.toLocaleString()} of {totalNodes.toLocaleString()} accounts · suspicious and their
+                counterparties
+              </>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            className="rounded border border-zinc-300 px-1.5 py-0.5 font-medium text-zinc-700 hover:bg-zinc-100"
+          >
+            {showAll ? "Focus on suspicious" : "Show all"}
+          </button>
+        </div>
+      )}
 
       {/* Tooltip */}
       {tooltip && (
         <div
           className="pointer-events-none absolute z-20 rounded-lg bg-black/90 px-3 py-2.5 text-[11px] text-zinc-100 shadow-xl backdrop-blur-sm"
           style={{
-            left: Math.min(tooltip.px + 18, (containerRef.current?.clientWidth ?? 600) - 220),
-            top:  Math.min(tooltip.py + 18, (containerRef.current?.clientHeight ?? 400) - 130),
-            maxWidth: 210,
+            left: Math.max(4, Math.min(tooltip.px + 18, tooltip.width - 230)),
+            top: Math.max(4, Math.min(tooltip.py + 18, tooltip.height - 200)),
+            width: 220,
           }}
         >
           <div className="space-y-1">
-            <div className="border-b border-white/15 pb-1 font-semibold text-white">
-              {tooltip.node.label}
+            <div className="border-b border-white/15 pb-1 font-mono font-semibold text-white break-all">
+              {tooltip.node.id}
             </div>
-            <div className="flex justify-between">
-              <span className="text-zinc-400">Score</span>
-              <span className="font-mono font-bold">{tooltip.node.score.toFixed(1)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-zinc-400">Risk</span>
-              <span>{tooltip.node.riskLabel}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-zinc-400">Ring</span>
-              <span className="font-mono">{tooltip.node.ring_id || "—"}</span>
-            </div>
+            <Row label="Score" value={tooltip.node.suspicion_score.toFixed(1)} mono />
+            <Row label="Risk" value={riskLevel(tooltip.node.suspicion_score).label} />
+            <Row label="Ring" value={tooltip.node.ring_id || "—"} mono />
+            <Row
+              label="Transactions"
+              value={`${tooltip.node.in_degree} in · ${tooltip.node.out_degree} out`}
+            />
+            <Row label="Received" value={formatAmount(tooltip.node.amount_in)} mono />
+            <Row label="Sent" value={formatAmount(tooltip.node.amount_out)} mono />
             <div>
               <span className="text-zinc-400">Patterns</span>
-              <div className="mt-0.5 text-zinc-200">{tooltip.node.patterns}</div>
+              <div className="mt-0.5 text-zinc-200">
+                {tooltip.node.detected_patterns.map((p) => PATTERN_CONFIG[p].label).join(", ") || "None"}
+              </div>
             </div>
+            <div className="pt-1 text-[10px] text-zinc-400">Click to open account details</div>
           </div>
         </div>
       )}
 
       {/* Zoom controls */}
       <div className="absolute bottom-2 right-2 flex flex-col gap-1">
-        <button
-          type="button"
-          onClick={() => zoomBy(1.25)}
-          className="flex h-8 w-8 items-center justify-center rounded-md border border-zinc-300 bg-white text-zinc-700 shadow-sm hover:bg-zinc-100 active:bg-zinc-200 text-base font-semibold leading-none select-none"
-          title="Zoom in"
-        >
+        <button type="button" onClick={() => engineRef.current?.zoomBy(1.25)} className={controlButton} title="Zoom in" aria-label="Zoom in">
           +
         </button>
-        <button
-          type="button"
-          onClick={() => zoomBy(1 / 1.25)}
-          className="flex h-8 w-8 items-center justify-center rounded-md border border-zinc-300 bg-white text-zinc-700 shadow-sm hover:bg-zinc-100 active:bg-zinc-200 text-base font-semibold leading-none select-none"
-          title="Zoom out"
-        >
+        <button type="button" onClick={() => engineRef.current?.zoomBy(1 / 1.25)} className={controlButton} title="Zoom out" aria-label="Zoom out">
           −
         </button>
         <button
           type="button"
-          onClick={resetView}
-          className="flex h-8 w-8 items-center justify-center rounded-md border border-zinc-300 bg-white text-zinc-500 shadow-sm hover:bg-zinc-100 active:bg-zinc-200 text-[10px] font-semibold leading-none select-none"
-          title="Reset view"
+          onClick={() => engineRef.current?.resetView()}
+          className={`${controlButton} text-[10px] text-zinc-500`}
+          title="Fit graph to view"
+          aria-label="Fit graph to view"
         >
-          ⊙
+          ⤢
         </button>
       </div>
 
       {/* Hint */}
       <div className="pointer-events-none absolute bottom-2 left-2 rounded-md border border-zinc-200 bg-white/90 px-2 py-1.5 text-[10px] text-zinc-500 shadow-sm">
-        Scroll or +/− to zoom · Drag canvas to pan · Drag node to reposition
+        Scroll to zoom · Drag to pan · Drag a node to move it · Click a node for details
       </div>
 
       {/* Legend */}
       <div className="pointer-events-none absolute right-2 top-2 rounded-md border border-zinc-200 bg-white/95 px-2.5 py-2 text-[10px] text-zinc-700 shadow-sm">
         <div className="mb-1.5 font-semibold text-zinc-900">Risk Legend</div>
         <div className="space-y-1">
-          {RISK_LEVELS.map((r) => (
+          {[...RISK_LEVELS].reverse().map((r) => (
             <div key={r.label} className="flex items-center gap-2">
-              <span
-                className="h-3 w-3 shrink-0 rounded-full border border-black/10"
-                style={{ backgroundColor: r.color }}
-              />
+              <span className="h-3 w-3 shrink-0 rounded-full border border-black/10" style={{ backgroundColor: r.color }} />
               <span className="flex-1">{r.label}</span>
               <span className="font-mono text-[9px] text-zinc-400">
-                {r.min}–{r.max === 101 ? 100 : r.max}
+                {r.min}–{r.max}
               </span>
             </div>
           ))}
+          <div className="mt-1.5 flex items-center gap-2 border-t border-zinc-100 pt-1.5">
+            <span className="h-3 w-3 shrink-0 rounded-full border-[2.5px] border-blue-600" />
+            <span>Selected account</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="h-3 w-3 shrink-0 rounded-full border-[2.5px] border-violet-600" />
+            <span>Highlighted ring</span>
+          </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function Row({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="flex justify-between gap-3">
+      <span className="text-zinc-400">{label}</span>
+      <span className={mono ? "font-mono font-semibold" : ""}>{value}</span>
     </div>
   );
 }

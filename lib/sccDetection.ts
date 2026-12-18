@@ -423,13 +423,49 @@ function suppressSubsumed(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PUBLIC API — identical return shape to previous extractFraudRingsFromScc
+// PUBLIC API
 // ─────────────────────────────────────────────────────────────────────────────
+
+/** A detected cycle: accounts in the order money moved, starting from the earliest hop. */
+export interface MuleCycle {
+  accounts: string[];
+  length: 3 | 4 | 5;
+  cumulativeDecay: number;
+  totalHours: number;
+}
+
+/** Key for a directed account-to-account edge, as used in cycle edge sets. */
+export function edgeKey(source: string, target: string): string {
+  return `${source}|${target}`;
+}
+
+/** All directed edges (source|target) that belong to at least one detected cycle. */
+export function cycleEdgeKeys(cycles: MuleCycle[]): Set<string> {
+  const keys = new Set<string>();
+  for (const c of cycles) {
+    for (let i = 0; i < c.accounts.length; i += 1) {
+      keys.add(edgeKey(c.accounts[i]!, c.accounts[(i + 1) % c.accounts.length]!));
+    }
+  }
+  return keys;
+}
+
+/** Shortest cycle length each account takes part in. */
+export function shortestCycleByAccount(cycles: MuleCycle[]): Map<string, 3 | 4 | 5> {
+  const out = new Map<string, 3 | 4 | 5>();
+  for (const c of cycles) {
+    for (const acc of c.accounts) {
+      const current = out.get(acc);
+      if (!current || c.length < current) out.set(acc, c.length);
+    }
+  }
+  return out;
+}
 
 export function extractFraudRingsFromMule(
   graph: GraphData,
   params: Partial<DetectionParams> = {},
-): { rings: FraudRing[]; ringMembersByAccount: Map<string, string> } {
+): { rings: FraudRing[]; cycles: MuleCycle[] } {
   const p = { ...DEFAULT_PARAMS, ...params };
   const g = new MuleGraph(graph);
   const eligible = new Set(g.eligibleNodes(p));
@@ -445,7 +481,7 @@ export function extractFraudRingsFromMule(
   );
 
   const rings: FraudRing[] = [];
-  const ringMembersByAccount = new Map<string, string>();
+  const cycles: MuleCycle[] = [];
 
   sorted.forEach((cycle, idx) => {
     const memberAccounts = [...new Set(cycle.edges.map((e) => e.source))].sort();
@@ -463,15 +499,15 @@ export function extractFraudRingsFromMule(
       pattern_type: "cycle",
       risk_score: riskScore,
     });
-    for (const acc of memberAccounts) {
-      if (!ringMembersByAccount.has(acc)) {
-        ringMembersByAccount.set(acc, ringId);
-      }
-    }
+    cycles.push({
+      accounts: cycle.edges.map((e) => e.source),
+      length: cycle.length as 3 | 4 | 5,
+      cumulativeDecay: cycle.cumulativeDecay,
+      totalHours: cycle.totalHours,
+    });
   });
 
-  return { rings, ringMembersByAccount };
+  return { rings, cycles };
 }
 
 export type { DetectionParams };
-

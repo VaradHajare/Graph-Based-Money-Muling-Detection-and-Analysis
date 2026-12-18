@@ -1,6 +1,7 @@
 import type { GraphData, FraudRing } from "@/types";
 import type { SmurfingMetrics } from "./smurfingDetection";
 import { extractFraudRingsFromMule } from "./sccDetection";
+import { passThroughRatio, SCORING_RULES } from "./scoring";
 
 type RingPrototype = {
   pattern_type: "cycle" | "smurfing" | "layered_shell";
@@ -17,6 +18,7 @@ const PATTERN_PRIORITY: Record<RingPrototype["pattern_type"], number> = {
 function buildSmurfingRings(
   graph: GraphData,
   smurfing: SmurfingMetrics,
+  otherPatternAccounts: Set<string>,
 ): RingPrototype[] {
   const smurfAccounts = new Set<string>([
     ...smurfing.smurfingInCounts.keys(),
@@ -73,7 +75,19 @@ function buildSmurfingRings(
     const base = 85;
     const bonus = Math.min(10, intensity / 2);
     const sizeBonus = Math.min(5, (component.size - 1) * 1.5);
-    const risk = Math.min(100, base + bonus + sizeBonus);
+    let risk = Math.min(100, base + bonus + sizeBonus);
+
+    // Same idea as the one-way account mitigation in scoring.ts: when every member
+    // only receives or only sends and nothing but fan-in/fan-out points at them,
+    // the ring looks like merchants or payroll and is ranked lower.
+    const oneWay = SCORING_RULES.oneWayMitigation;
+    const looksLegitimate = [...component].every(
+      (acc) =>
+        !otherPatternAccounts.has(acc) &&
+        passThroughRatio(graph.amountIn.get(acc) ?? 0, graph.amountOut.get(acc) ?? 0) <
+          oneWay.maxPassThroughRatio,
+    );
+    if (looksLegitimate) risk += oneWay.points;
 
     rings.push({
       pattern_type: "smurfing",
@@ -157,7 +171,11 @@ export function buildFraudRings(
       member_accounts: [...r.member_accounts].sort(),
       risk_score: r.risk_score,
     })),
-    ...buildSmurfingRings(graph, smurfing),
+    ...buildSmurfingRings(
+      graph,
+      smurfing,
+      new Set([...cycleRings.flatMap((r) => r.member_accounts), ...layeredAccounts]),
+    ),
     ...buildLayeredRings(graph, layeredAccounts),
   ];
 

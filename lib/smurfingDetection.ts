@@ -6,6 +6,8 @@ export type SmurfingMetrics = {
 };
 
 const WINDOW_MS = 72 * 60 * 60 * 1000;
+/** Minimum unique counterparties within a 72h window for fan-in / fan-out to count as smurfing. */
+export const SMURFING_MIN_COUNTERPARTIES = 10;
 
 function maxUniqueInWindow(
   entries: { counterpartyId: string; timestamp: Date }[],
@@ -48,10 +50,10 @@ export function detectSmurfing(graph: GraphData): SmurfingMetrics {
     const inMax = maxUniqueInWindow(series.inbound);
     const outMax = maxUniqueInWindow(series.outbound);
 
-    if (inMax >= 10) {
+    if (inMax >= SMURFING_MIN_COUNTERPARTIES) {
       smurfingInCounts.set(accountId, inMax);
     }
-    if (outMax >= 10) {
+    if (outMax >= SMURFING_MIN_COUNTERPARTIES) {
       smurfingOutCounts.set(accountId, outMax);
     }
   }
