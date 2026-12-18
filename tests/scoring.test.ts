@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scoreAccount, type AccountScoreContext } from "@/lib/scoring";
+import { passThroughRatio, scoreAccount, type AccountScoreContext } from "@/lib/scoring";
 import type { DetectionPattern } from "@/types";
 
 function ctx(overrides: Partial<AccountScoreContext> & { patterns?: DetectionPattern[] } = {}): AccountScoreContext {
@@ -13,6 +13,8 @@ function ctx(overrides: Partial<AccountScoreContext> & { patterns?: DetectionPat
     highVelocity: false,
     inDegree: 1,
     outDegree: 1,
+    amountIn: 100,
+    amountOut: 100,
     totalTransactions: 2,
     firstTimestamp: new Date("2025-01-01T00:00:00Z"),
     lastTimestamp: new Date("2025-01-02T00:00:00Z"),
@@ -77,23 +79,80 @@ describe("scoreAccount", () => {
     expect(score).toBe(20);
   });
 
-  it("never applies the hub mitigation to ring members", () => {
-    const { breakdown } = scoreAccount(
-      ctx({ smurfingInCount: 60, inDegree: 60, outDegree: 0, patterns: ["smurfing_in"] }),
+  it("lowers but keeps flagged a fan-in account that never sends money on", () => {
+    const { score, breakdown } = scoreAccount(
+      ctx({
+        smurfingInCount: 50,
+        highVelocity: true,
+        amountIn: 14052,
+        amountOut: 0,
+        patterns: ["smurfing_in", "high_velocity"],
+      }),
     );
-    expect(breakdown.some((c) => c.rule.startsWith("Hub mitigation"))).toBe(false);
+    expect(breakdown.at(-1)).toEqual({ rule: "One-way flow: receives money but never sends any", points: -40 });
+    expect(score).toBe(45 + 15 + 20 - 40);
+  });
+
+  it("lowers a fan-out account that never receives money", () => {
+    const { score, breakdown } = scoreAccount(
+      ctx({ smurfingOutCount: 30, amountIn: 0, amountOut: 90000, patterns: ["smurfing_out"] }),
+    );
+    expect(breakdown.at(-1)).toEqual({ rule: "One-way flow: sends money but never receives any", points: -40 });
+    expect(score).toBe(45 - 40);
+  });
+
+  it("treats an account that passes on under 10% of what it receives as one-way", () => {
+    const { breakdown } = scoreAccount(
+      ctx({ smurfingInCount: 12, amountIn: 1000, amountOut: 50, patterns: ["smurfing_in"] }),
+    );
+    expect(breakdown.at(-1)).toEqual({ rule: "One-way flow: passes on only 5% of the money it receives", points: -40 });
+  });
+
+  it("does not lower a fan-in account that passes the money on", () => {
+    const { score, breakdown } = scoreAccount(
+      ctx({ smurfingInCount: 15, amountIn: 15661, amountOut: 24506, patterns: ["smurfing_in"] }),
+    );
+    expect(breakdown.some((c) => c.rule.startsWith("One-way"))).toBe(false);
+    expect(score).toBe(25);
+  });
+
+  it("does not lower a one-way account that is also on a cycle or layering chain", () => {
+    for (const extra of [
+      { hasLayeredShell: true, patterns: ["smurfing_out", "layered_shell"] as DetectionPattern[] },
+      { cycleLength: 3 as const, patterns: ["smurfing_out", "cycle_length_3"] as DetectionPattern[] },
+    ]) {
+      const { breakdown } = scoreAccount(ctx({ smurfingOutCount: 11, amountIn: 0, amountOut: 440, ...extra }));
+      expect(breakdown.some((c) => c.rule.startsWith("One-way"))).toBe(false);
+    }
+  });
+
+  it("does not apply the one-way rule without fan-in or fan-out", () => {
+    const { breakdown } = scoreAccount(
+      ctx({ hasLayeredShell: true, amountIn: 0, amountOut: 500, patterns: ["layered_shell"] }),
+    );
+    expect(breakdown.some((c) => c.rule.startsWith("One-way"))).toBe(false);
   });
 
   it("clamps negative totals to 0", () => {
     const { score } = scoreAccount(
       ctx({
-        ringId: undefined,
-        inDegree: 60,
-        outDegree: 0,
+        smurfingInCount: 10,
+        amountIn: 500,
+        amountOut: 0,
+        patterns: ["smurfing_in"],
         firstTimestamp: new Date("2024-01-01T00:00:00Z"),
         lastTimestamp: new Date("2025-01-01T00:00:00Z"),
       }),
     );
     expect(score).toBe(0);
+  });
+});
+
+describe("passThroughRatio", () => {
+  it("is 1 for a perfect relay and 0 for one-way accounts", () => {
+    expect(passThroughRatio(100, 100)).toBe(1);
+    expect(passThroughRatio(100, 0)).toBe(0);
+    expect(passThroughRatio(0, 100)).toBe(0);
+    expect(passThroughRatio(200, 50)).toBe(0.25);
   });
 });

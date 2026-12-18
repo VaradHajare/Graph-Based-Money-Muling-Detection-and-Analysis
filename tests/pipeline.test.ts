@@ -77,6 +77,18 @@ describe("money_muling_10k_dataset.csv", () => {
     expect(layered).toHaveLength(20);
     expect(layered.every((r) => r.member_accounts.every((m) => m.startsWith("ACC_LAYER_")))).toBe(true);
   });
+
+  it("keeps decoy merchants and payroll flagged but below the smurfing hubs", () => {
+    const accounts = run(file).analysis.suspicious_accounts;
+    const scoreOf = (prefix: string) => [
+      ...new Set(accounts.filter((a) => a.account_id.startsWith(prefix)).map((a) => a.suspicion_score)),
+    ];
+    expect(accounts.filter((a) => /^ACC_(MERCHANT|PAYROLL)_/.test(a.account_id))).toHaveLength(30);
+    expect(scoreOf("ACC_MERCHANT_")).toEqual([40]);
+    expect(scoreOf("ACC_PAYROLL_")).toEqual([40]);
+    expect(scoreOf("ACC_HUB_")).toEqual([60]);
+    expect(accounts[0]!.account_id).toMatch(/^ACC_HUB_/);
+  });
 });
 
 describe("aml_test_dataset.csv", () => {
@@ -98,6 +110,14 @@ describe("money-mulling.csv (bundled sample)", () => {
       "ACC_00234,ACC_00567,ACC_00890",
       "ACC_00345,ACC_00678,ACC_00901",
     ]);
+  });
+
+  it("still flags MERCHANT_01 and SMURF_01 at lower scores", () => {
+    const scores = Object.fromEntries(
+      run("money-mulling.csv").analysis.suspicious_accounts.map((a) => [a.account_id, a.suspicion_score]),
+    );
+    expect(scores.MERCHANT_01).toBe(30);
+    expect(scores.SMURF_01).toBe(20);
   });
 
   it("matches the copy served from public/", () => {

@@ -51,6 +51,8 @@ export function buildNodeExplainerContexts(
       metrics: {
         inDegree: ctx.inDegree,
         outDegree: ctx.outDegree,
+        amountIn: Math.round(ctx.amountIn * 100) / 100,
+        amountOut: Math.round(ctx.amountOut * 100) / 100,
         totalTransactions: ctx.totalTransactions,
         cycleLength: ctx.cycleLength,
         smurfingInCount: ctx.smurfingInCount,

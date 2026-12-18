@@ -151,10 +151,12 @@ Each account in a fraud ring receives a **0–100 suspicion score**:
 | Layered shell membership | +40 |
 | High velocity (> 8 tx in 72h) | +15 |
 | Multi-pattern co-occurrence (≥ 2 patterns) | +20 |
-| Hub mitigation (> 50 incoming and ≤ 5 outgoing transactions, accounts outside every ring only) | −40 |
+| One-way flow (see below) | −40 |
 | Long activity span (> 6 months) | −20 |
 
 For smurfing, the larger of the fan-in and fan-out tiers is used. Scores are clamped to 0–100, and accounts scoring above 0 are flagged. The rules and their points live in `SCORING_RULES` in `lib/scoring.ts`.
+
+**One-way flow.** Fan-in or fan-out on its own looks the same for a smurfing account as for a busy merchant or a payroll account. The difference is usually where the money goes next: a mule passes it on, a merchant keeps it, a payroll account only pays out. When fan-in or fan-out is an account's only structural pattern (no cycle and no layered chain) and it passes on less than 10% of the money it receives, or receives less than 10% of what it sends, it loses 40 points. It stays flagged for review, just lower in the list. On `money_muling_10k_dataset.csv` this moves the 30 decoy merchants and payroll accounts from 80 to 40, below the planted smurfing hubs that do pass money on.
 
 **Risk classification:**
 
@@ -261,7 +263,7 @@ More datasets live in `datasets/`:
 ## 5. Detection Accuracy Fixes
 
 **Bug 1 — Hub mitigation incorrectly penalized ring members** (`lib/scoring.ts`)
-The −40 hub mitigation (designed to reduce false positives for legitimate payment aggregators) was applied to accounts already confirmed as fraud ring members. Fix: mitigation now skipped when the account is in a ring.
+The −40 hub mitigation (designed to reduce false positives for legitimate payment aggregators) was applied to accounts already confirmed as fraud ring members. Fix: mitigation now skipped when the account is in a ring. Because every fan-in account forms its own smurfing ring, the rule could then never fire, and merchants and payroll accounts topped the results. It has been replaced by the one-way flow mitigation (4.2), which looks at where the money goes instead.
 
 **Bug 2 — Non-deterministic ring assignment for tied rings** (`lib/ringBuilder.ts`)
 When two rings had equal risk scores and pattern priority, which ring an account ended up in depended on Map iteration order. Fix: rings are sorted by risk → pattern priority → member list before the assignment loop.
@@ -399,7 +401,7 @@ GitHub Actions runs all four on every push to `main` and on pull requests (`.git
 ## 10. Known Limitations
 
 - Detection is pattern-based and structural — it does not incorporate probabilistic models or ground-truth labels
-- Fan-in and fan-out alone cannot tell a smurfing account from a legitimate merchant or payroll account; on `money_muling_10k_dataset.csv` the decoy merchants and payroll accounts are flagged
+- Fan-in and fan-out alone cannot tell a smurfing account from a legitimate merchant or payroll account. The one-way flow rule lowers accounts that only receive or only send, but it also lowers smurfs that collect money without moving it on yet (such as `SMURF_01` in the sample), and payroll funded by a single large deposit still looks like a relay. Smurfing ring risk scores do not take money flow into account
 - Adaptive adversaries can attempt to evade fixed structural heuristics (e.g., slightly violating the 72-hour window)
 - Uploads are limited to 10 MB (roughly 140,000 transactions). Large files take a few seconds to analyze and can approach serverless function time limits on some hosting plans
 - Graphs with more than ~10,000 visible accounts lay out noticeably slower in the browser

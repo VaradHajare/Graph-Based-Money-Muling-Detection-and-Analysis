@@ -140,6 +140,8 @@ export type NodeExplainerContext = {
   metrics: {
     inDegree: number;
     outDegree: number;
+    amountIn: number;
+    amountOut: number;
     totalTransactions: number;
     cycleLength: 0 | 3 | 4 | 5;
     smurfingInCount: number;
