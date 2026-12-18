@@ -3,6 +3,13 @@
 import { useState, useRef, useCallback } from "react";
 import type { AnalyzeApiResponse } from "@/types";
 
+/** Largest request body the API accepts. Keep in sync with the bodyParser limit in pages/api/analyze.ts. */
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+function tooLargeMessage(bytes: number): string {
+  return `This file is ${(bytes / 1024 / 1024).toFixed(1)} MB once encoded for upload. The limit is 10 MB.`;
+}
+
 type UploadFormProps = {
   onAnalysisComplete: (result: AnalyzeApiResponse) => void;
   onError: (message: string) => void;
@@ -49,12 +56,23 @@ export function UploadForm({ onAnalysisComplete, onError }: UploadFormProps) {
 
     try {
       const text = await file.text();
+      const body = JSON.stringify({ csv: text });
+      const bodyBytes = new Blob([body]).size;
+      if (bodyBytes > MAX_UPLOAD_BYTES) {
+        onError(tooLargeMessage(bodyBytes));
+        return;
+      }
+
       const response = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ csv: text }),
+        body,
       });
 
+      if (response.status === 413) {
+        onError(tooLargeMessage(bodyBytes));
+        return;
+      }
       if (!response.ok) {
         const errorBody = (await response.json().catch(() => null)) as { error?: string } | null;
         onError(errorBody?.error ?? "Analysis failed. Please check your CSV.");
@@ -120,7 +138,7 @@ export function UploadForm({ onAnalysisComplete, onError }: UploadFormProps) {
             <div className="text-sm font-medium text-zinc-600">
               Drop CSV here or click to browse
             </div>
-            <div className="text-xs text-zinc-400">.csv files only</div>
+            <div className="text-xs text-zinc-400">.csv files up to 10 MB</div>
           </div>
         )}
       </div>
