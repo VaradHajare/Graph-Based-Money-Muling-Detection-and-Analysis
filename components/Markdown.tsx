@@ -1,5 +1,23 @@
+import type { Element, Root, RootContent } from "hast";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+
+/**
+ * AI reports often break lines inside table cells with <br>. Raw HTML from the
+ * model is shown as plain text for safety, so turn only <br> tags into real
+ * line breaks and leave every other tag escaped.
+ */
+function rehypeLineBreaks() {
+  const lineBreak = (): Element => ({ type: "element", tagName: "br", properties: {}, children: [] });
+  const walk = (node: Root | Element) => {
+    node.children = node.children.map((child: RootContent) => {
+      if (child.type === "raw" && /^<br\s*\/?>$/i.test(child.value.trim())) return lineBreak();
+      if (child.type === "element") walk(child);
+      return child;
+    }) as typeof node.children;
+  };
+  return (tree: Root) => walk(tree);
+}
 
 const components: Components = {
   h1: ({ children }) => <h1 className="mb-2 mt-5 text-lg font-bold text-zinc-900 first:mt-0">{children}</h1>,
@@ -42,7 +60,7 @@ const components: Components = {
 /** Renders LLM output (Markdown) with the app's typography. */
 export function Markdown({ children }: { children: string }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeLineBreaks]} components={components}>
       {children}
     </ReactMarkdown>
   );

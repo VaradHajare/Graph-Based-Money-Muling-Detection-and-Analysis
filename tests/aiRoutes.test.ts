@@ -121,6 +121,15 @@ describe("/api/insights", () => {
     });
   });
 
+  it("asks for consistent Markdown tables without HTML", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test");
+    groqCreate.mockResolvedValue({ model: "m", choices: [{ message: { content: "ok" } }] });
+    await call(insightsHandler, { analysis });
+    const prompt: string = groqCreate.mock.calls[0]![0].messages[1].content;
+    expect(prompt).toContain("Do not use HTML tags");
+    expect(prompt).toContain("| Rank | Account | Ring | Reason for Priority |");
+  });
+
   it("uses GROQ_MODEL when set and sends no reasoning options to other models", async () => {
     vi.stubEnv("GROQ_API_KEY", "test");
     vi.stubEnv("GROQ_MODEL", "some/other-model");

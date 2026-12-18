@@ -25,4 +25,18 @@ describe("Markdown", () => {
     expect(html).toMatch(/<h2[^>]*>Summary<\/h2>/);
     expect(html).toMatch(/<strong[^>]*>ACC_00123<\/strong>/);
   });
+
+  it("turns <br> inside table cells into line breaks but keeps other HTML escaped", () => {
+    const html = render(
+      [
+        "| Ring | Operational Flow |",
+        "|------|------------------|",
+        "| RING_001 | Entry: ACC_1 <br> Exit: ACC_2<br/>Done <script>alert(1)</script> |",
+      ].join("\n"),
+    );
+    expect(html).toContain("Entry: ACC_1 <br/> Exit: ACC_2<br/>Done");
+    expect(html).not.toContain("&lt;br");
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
+  });
 });

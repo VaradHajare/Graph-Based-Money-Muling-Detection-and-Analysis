@@ -69,7 +69,12 @@ List the top 5 accounts that investigators should focus on first, and explain wh
 **5. Recommended Next Steps**
 Concrete investigative actions: which accounts to freeze, what transaction records to subpoena, what external databases to cross-reference (OFAC, PEP lists, shell company registries), and what additional monitoring to put in place.
 
-Write the report in professional AML analyst style. Be direct and specific — no filler text.`;
+Write the report in professional AML analyst style. Be direct and specific — no filler text.
+
+## FORMATTING RULES
+- Use Markdown headings, lists and bold text. Do not use HTML tags.
+- If you use a table, every row must have exactly the same number of cells as the header row, in the same order. Keep each cell to one short line; put longer explanations in the text below the table.
+- For section 4, use a table with exactly these columns: | Rank | Account | Ring | Reason for Priority |`;
 }
 
 /** Used when GROQ_MODEL is not set. Groq retires models regularly; see console.groq.com/docs/deprecations. */
